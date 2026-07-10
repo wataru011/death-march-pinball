@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>デスマーチ・ピンボール</title>
+<style>
+  :root {
+    --bg: #0d0f14;
+    --panel: #161a22;
+    --accent: #ff4d4d;
+    --amber: #ffb347;
+    --text: #e8e6e3;
+    --dim: #8a8f98;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", sans-serif;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  #wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    height: 100%;
+    padding: 6px 0;
+    gap: 4px;
+  }
+  #hud {
+    width: min(520px, 96vw);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: var(--panel);
+    border: 1px solid #2a2f3a;
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: clamp(10px, 2.6vw, 14px);
+    letter-spacing: 0.02em;
+  }
+  #hud .stat { text-align: center; line-height: 1.25; }
+  #hud .label { color: var(--dim); font-size: 0.75em; display: block; }
+  #hud .value { font-weight: 700; font-variant-numeric: tabular-nums; }
+  #hud .value.score { color: var(--amber); }
+  #hud .value.hp { color: var(--accent); letter-spacing: 0.1em; }
+  #hud .value.day { color: #7fd1ff; }
+  canvas {
+    background: #000;
+    border: 1px solid #2a2f3a;
+    border-radius: 8px;
+    display: block;
+    max-width: 96vw;
+    max-height: calc(100% - 96px);
+    height: auto;
+  }
+  #controls {
+    color: var(--dim);
+    font-size: clamp(9px, 2.2vw, 12px);
+    text-align: center;
+  }
+  #controls b { color: var(--text); }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud">
+    <div class="stat"><span class="label">消化タスク (SCORE)</span><span class="value score" id="hudScore">0</span></div>
+    <div class="stat"><span class="label">ハイスコア</span><span class="value" id="hudHigh">0</span></div>
+    <div class="stat"><span class="label">体力</span><span class="value hp" id="hudBalls">♥♥♥</span></div>
+    <div class="stat"><span class="label">残業</span><span class="value" id="hudOT">0h</span></div>
+    <div class="stat"><span class="label">工程</span><span class="value day" id="hudDay">DAY 1</span></div>
+    <div class="stat"><span class="label">倍率</span><span class="value" id="hudMult">×1</span></div>
+  </div>
+  <canvas id="game" width="520" height="800"></canvas>
+  <div id="controls">
+    <b>←</b>/<b>Z</b> 左フリッパー · <b>→</b>/<b>/</b> 右フリッパー · <b>スペース長押し</b> 発射 · <b>M</b> ミュート · <b>R</b> リスタート — スマホ: 画面左右タップ
+  </div>
+</div>
+<script>
+"use strict";
+(() => {
+// ============================================================
+// デスマーチ・ピンボール
+// 納期という名の重力に逆らい、バグと仕様変更を弾き返せ。
+// ============================================================
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = canvas.width, H = canvas.height;
+
+// ---------- ユーティリティ ----------
+const V = (x, y) => ({ x, y });
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const len = (x, y) => Math.hypot(x, y);
+
+// ---------- サウンド ----------
+let audioCtx = null;
+let muted = false;
+function ensureAudio() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { /* 無音環境 */ }
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+}
+function beep(freq, dur = 0.07, type = "square", gain = 0.05, slide = 0) {
+  if (muted || !audioCtx) return;
+  const t = audioCtx.currentTime;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t + dur);
+  g.gain.setValueAtTime(gain, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(audioCtx.destination);
+  o.start(t);
+  o.stop(t + dur + 0.02);
+}
+
+// ---------- 盤面ジオメトリ ----------
+const BALL_R = 9;
+const ARC_C = V(260, 270);
+const ARC_R = 250;
+const LANE_X = 470;       // 発射レーン内壁
+const PLUNGER_Y = 758;    // プランジャー床
+
+const segments = []; // {a, b, e(反発), sling?}
+function addSeg(ax, ay, bx, by, e = 0.5, opts = {}) {
+  segments.push(Object.assign({ a: V(ax, ay), b: V(bx, by), e }, opts));
+}
+// 上部アーチ
+{
+  const N = 28;
+  let prev = null;
+  for (let i = 0; i <= N; i++) {
+    const t = Math.PI - (Math.PI * i) / N;
+    const p = V(ARC_C.x + ARC_R * Math.cos(t), ARC_C.y - ARC_R * Math.sin(t));
+    if (prev) addSeg(prev.x, prev.y, p.x, p.y, 0.55);
+    prev = p;
+  }
+}
+addSeg(10, 270, 10, 590, 0.5);            // 左外壁
+addSeg(510, 270, 510, 800, 0.5);          // 右外壁(レーン右)
+addSeg(LANE_X, 200, LANE_X, PLUNGER_Y, 0.5); // レーン内壁
+addSeg(LANE_X, 200, 448, 164, 0.4);          // レーン出口の逆流防止デフレクタ
+addSeg(LANE_X + 2, PLUNGER_Y, 508, PLUNGER_Y, 0.3); // プランジャー床
+addSeg(10, 590, 179, 688, 0.4);           // 左インレーン誘導壁(フリッパー軸の真上まで)
+addSeg(466, 590, 341, 688, 0.4);          // 右インレーン誘導壁(フリッパー軸の真上まで)
+
+// スリングショット(三角)
+const slings = [];
+function addSling(pts, kickX, kickY) {
+  const kl = len(kickX, kickY);
+  const s = { pts, kick: V(kickX / kl, kickY / kl), flash: 0, cool: 0 };
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    addSeg(a.x, a.y, b.x, b.y, 0.5, { sling: s });
+  }
+  slings.push(s);
+}
+// キックは常に盤面中央上方へ(ポケットに閉じ込められないように)
+addSling([V(115, 560), V(115, 645), V(180, 660)], 0.63, -0.78);
+addSling([V(395, 560), V(395, 645), V(330, 660)], -0.69, -0.72);
+
+// バンパー(円形)— デスマの三大災厄
+const bumpers = [
+  { x: 170, y: 255, r: 26, label: "バグ",  color: "#ff4d4d", flash: 0 },
+  { x: 330, y: 255, r: 26, label: "仕様",  color: "#ffb347", flash: 0 },
+  { x: 250, y: 370, r: 26, label: "会議",  color: "#7fd1ff", flash: 0 },
+];
+
+// 納期厳守ターゲット(全部消すとボーナス+倍率UP)
+const targets = [
+  { x: 58,  y: 300, r: 15, label: "納", alive: true, flash: 0 },
+  { x: 80,  y: 375, r: 15, label: "期", alive: true, flash: 0 },
+  { x: 108, y: 450, r: 15, label: "厳", alive: true, flash: 0 },
+  { x: 142, y: 520, r: 15, label: "守", alive: true, flash: 0 },
+];
+
+// ロールオーバー(残・業・代 — 全点灯でサービス残業ボーナス)
+const rollovers = [
+  { x: 180, y: 118, r: 14, label: "残", lit: false, cool: 0 },
+  { x: 260, y: 92,  r: 14, label: "業", lit: false, cool: 0 },
+  { x: 340, y: 118, r: 14, label: "代", lit: false, cool: 0 },
+];
+
+// ---------- フリッパー ----------
+function makeFlipper(px, py, restA, pressA, side) {
+  return {
+    pivot: V(px, py), len: 66, r: 11,
+    restA, pressA, angle: restA, omega: 0,
+    pressed: false, side,
+  };
+}
+const flipperL = makeFlipper(178, 703, 0.50, -0.52, "L");
+const flipperR = makeFlipper(342, 703, Math.PI - 0.50, Math.PI + 0.52, "R");
+const FLIP_SPEED = 30; // rad/s
+
+function flipperTip(f) {
+  return V(f.pivot.x + f.len * Math.cos(f.angle), f.pivot.y + f.len * Math.sin(f.angle));
+}
+function updateFlipper(f, dt) {
+  const target = f.pressed ? f.pressA : f.restA;
+  const prev = f.angle;
+  if (f.angle < target) f.angle = Math.min(target, f.angle + FLIP_SPEED * dt);
+  else if (f.angle > target) f.angle = Math.max(target, f.angle - FLIP_SPEED * dt);
+  f.omega = (f.angle - prev) / dt;
+}
+
+// ---------- ゲーム状態 ----------
+const FLAVOR = ["バグ発生!", "仕様変更!!", "緊急会議…", "本番障害!!", "休出決定…", "テスト全滅", "レビュー差し戻し"];
+const state = {
+  mode: "title",       // title | playing | gameover
+  score: 0,
+  high: Number(localStorage.getItem("dmp_highscore") || 0),
+  balls: 3,
+  mult: 1,
+  overtime: 0,         // 残業時間(h)
+  day: 1,
+  ball: null,          // {p, v, onPlunger}
+  charge: 0,
+  charging: false,
+  launchTime: -99,
+  saveUsed: false,
+  stuckTimer: 0,
+  messages: [],
+  shake: 0,
+  time: 0,
+};
+
+function addMsg(text, x, y, color = "#fff", size = 18) {
+  state.messages.push({ text, x, y, color, size, life: 1.4 });
+  if (state.messages.length > 8) state.messages.shift();
+}
+
+function addScore(base) {
+  state.score += base * state.mult;
+  if (state.score > state.high) {
+    state.high = state.score;
+    localStorage.setItem("dmp_highscore", String(state.high));
+  }
+}
+
+function newBallOnPlunger() {
+  state.ball = { p: V(490, PLUNGER_Y - BALL_R - 1), v: V(0, 0), onPlunger: true };
+  state.charge = 0;
+  state.charging = false;
+  state.saveUsed = false;
+  state.stuckTimer = 0;
+}
+
+function startGame() {
+  state.mode = "playing";
+  state.score = 0;
+  state.balls = 3;
+  state.mult = 1;
+  state.overtime = 0;
+  state.day = 1;
+  state.messages = [];
+  targets.forEach(t => { t.alive = true; });
+  rollovers.forEach(r => { r.lit = false; });
+  newBallOnPlunger();
+  beep(440, 0.15, "triangle", 0.06, 220);
+}
+
+function launchBall() {
+  const b = state.ball;
+  if (!b || !b.onPlunger) return;
+  const power = 1250 + state.charge * 350;
+  b.v = V(0, -power);
+  b.onPlunger = false;
+  state.launchTime = state.time;
+  state.charging = false;
+  state.charge = 0;
+  beep(180, 0.25, "sawtooth", 0.07, 700);
+  addMsg("出社…", 490, 640, "#8a8f98", 14);
+}
+
+function drainBall() {
+  beep(300, 0.4, "sawtooth", 0.07, -260);
+  // ボールセーブ(発射から4秒以内は上司の温情で復帰)
+  if (!state.saveUsed && state.time - state.launchTime < 4) {
+    addMsg("上司の温情 (ボールセーブ)", 260, 400, "#7fd1ff", 20);
+    newBallOnPlunger();
+    state.saveUsed = true;
+    return;
+  }
+  state.balls--;
+  state.mult = 1;
+  if (state.balls <= 0) {
+    state.mode = "gameover";
+    state.ball = null;
+    beep(220, 0.7, "sawtooth", 0.08, -180);
+  } else {
+    addMsg("過労ダウン…", 260, 400, "#ff4d4d", 22);
+    newBallOnPlunger();
+  }
+}
+
+// ---------- 物理 ----------
+function gravity() {
+  return Math.min(2000, 1550 + (state.day - 1) * 60);
+}
+
+function collideSeg(b, s) {
+  const abx = s.b.x - s.a.x, aby = s.b.y - s.a.y;
+  const apx = b.p.x - s.a.x, apy = b.p.y - s.a.y;
+  const ab2 = abx * abx + aby * aby;
+  const t = ab2 > 0 ? clamp((apx * abx + apy * aby) / ab2, 0, 1) : 0;
+  const cx = s.a.x + abx * t, cy = s.a.y + aby * t;
+  let nx = b.p.x - cx, ny = b.p.y - cy;
+  const d = len(nx, ny);
+  if (d >= BALL_R || d === 0) return false;
+  nx /= d; ny /= d;
+  const pen = BALL_R - d;
+  b.p.x += nx * pen; b.p.y += ny * pen;
+  const vn = b.v.x * nx + b.v.y * ny;
+  if (vn < 0) {
+    b.v.x -= (1 + s.e) * vn * nx;
+    b.v.y -= (1 + s.e) * vn * ny;
+    // 摩擦(接線方向をわずかに減衰)
+    b.v.x *= 0.995; b.v.y *= 0.995;
+  }
+  if (s.sling && s.sling.cool <= 0) {
+    const sl = s.sling;
+    // 方向を毎回少し散らして安定ループ(自動加点)を防ぐ
+    const jitter = (Math.random() - 0.5) * 0.4;
+    const ca = Math.cos(jitter), sa = Math.sin(jitter);
+    const kx = sl.kick.x * ca - sl.kick.y * sa;
+    const ky = sl.kick.x * sa + sl.kick.y * ca;
+    const sp = 450 + Math.random() * 120;
+    b.v.x = kx * sp;
+    b.v.y = ky * sp;
+    sl.flash = 0.15; sl.cool = 0.6;
+    addScore(50);
+    beep(520 + Math.random() * 120, 0.05, "square", 0.05);
+  }
+  return true;
+}
+
+function collideCircle(b, c, e) {
+  let nx = b.p.x - c.x, ny = b.p.y - c.y;
+  const d = len(nx, ny);
+  const minD = BALL_R + c.r;
+  if (d >= minD || d === 0) return false;
+  nx /= d; ny /= d;
+  const pen = minD - d;
+  b.p.x += nx * pen; b.p.y += ny * pen;
+  const vn = b.v.x * nx + b.v.y * ny;
+  if (vn < 0) {
+    b.v.x -= (1 + e) * vn * nx;
+    b.v.y -= (1 + e) * vn * ny;
+  }
+  return true;
+}
+
+function collideFlipper(b, f, dt) {
+  const tip = flipperTip(f);
+  const abx = tip.x - f.pivot.x, aby = tip.y - f.pivot.y;
+  const apx = b.p.x - f.pivot.x, apy = b.p.y - f.pivot.y;
+  const ab2 = abx * abx + aby * aby;
+  const t = clamp((apx * abx + apy * aby) / ab2, 0, 1);
+  const cx = f.pivot.x + abx * t, cy = f.pivot.y + aby * t;
+  let nx = b.p.x - cx, ny = b.p.y - cy;
+  const d = len(nx, ny);
+  const minD = BALL_R + f.r;
+  if (d >= minD || d === 0) return;
+  nx /= d; ny /= d;
+  const pen = minD - d;
+  b.p.x += nx * pen; b.p.y += ny * pen;
+  // 接触点のフリッパー表面速度 (ω × r)
+  const rx = cx - f.pivot.x, ry = cy - f.pivot.y;
+  const svx = -f.omega * ry, svy = f.omega * rx;
+  const rvx = b.v.x - svx, rvy = b.v.y - svy;
+  const vn = rvx * nx + rvy * ny;
+  if (vn < 0) {
+    const e = 0.35;
+    b.v.x -= (1 + e) * vn * nx;
+    b.v.y -= (1 + e) * vn * ny;
+  }
+}
+
+function stepPhysics(dt) {
+  const b = state.ball;
+  if (!b) return;
+  if (b.onPlunger) {
+    b.p.x = 490; b.p.y = PLUNGER_Y - BALL_R - 1 - state.charge * 16;
+    return;
+  }
+  // レーンに落ち戻って静止したらプランジャーに再セット
+  if (b.p.x > LANE_X && b.p.y > PLUNGER_Y - 60 && len(b.v.x, b.v.y) < 60) {
+    b.onPlunger = true;
+    b.v.x = 0; b.v.y = 0;
+    return;
+  }
+  b.v.y += gravity() * dt;
+  const sp = len(b.v.x, b.v.y);
+  if (sp > 1500) { b.v.x *= 1500 / sp; b.v.y *= 1500 / sp; }
+  b.p.x += b.v.x * dt;
+  b.p.y += b.v.y * dt;
+
+  for (const s of segments) collideSeg(b, s);
+  updateFlipper(flipperL, dt);
+  updateFlipper(flipperR, dt);
+  collideFlipper(b, flipperL, dt);
+  collideFlipper(b, flipperR, dt);
+  // ピボット部の丸
+  collideCircle(b, { x: flipperL.pivot.x, y: flipperL.pivot.y, r: flipperL.r }, 0.3);
+  collideCircle(b, { x: flipperR.pivot.x, y: flipperR.pivot.y, r: flipperR.r }, 0.3);
+
+  for (const bp of bumpers) {
+    if (collideCircle(b, bp, 0.6)) {
+      let nx = b.p.x - bp.x, ny = b.p.y - bp.y;
+      const d = len(nx, ny) || 1;
+      b.v.x += (nx / d) * 380;
+      b.v.y += (ny / d) * 380;
+      bp.flash = 0.18;
+      addScore(150);
+      state.shake = 0.12;
+      beep(280 + Math.random() * 200, 0.06, "square", 0.06);
+      if (Math.random() < 0.25) {
+        addMsg(FLAVOR[(Math.random() * FLAVOR.length) | 0], bp.x, bp.y - 40, bp.color, 17);
+      }
+    }
+  }
+
+  for (const t of targets) {
+    if (t.alive && collideCircle(b, t, 0.7)) {
+      t.alive = false;
+      t.flash = 0.4;
+      addScore(1000);
+      beep(660, 0.09, "triangle", 0.06, 220);
+      addMsg(t.label + " 撃破", t.x + 40, t.y, "#9dff8a", 15);
+      if (targets.every(x => !x.alive)) {
+        addScore(10000);
+        state.mult = Math.min(9, state.mult + 1);
+        addMsg("納期厳守ボーナス! 倍率×" + state.mult, 260, 350, "#ffb347", 24);
+        beep(880, 0.25, "triangle", 0.08, 440);
+        setTimeout(() => targets.forEach(x => { x.alive = true; }), 1200);
+      }
+    }
+  }
+
+  for (const r of rollovers) {
+    r.cool = Math.max(0, r.cool - dt);
+    const d = len(b.p.x - r.x, b.p.y - r.y);
+    if (d < r.r + BALL_R && r.cool <= 0) {
+      r.cool = 0.5;
+      if (!r.lit) {
+        r.lit = true;
+        addScore(500);
+        beep(740, 0.06, "sine", 0.05);
+        if (rollovers.every(x => x.lit)) {
+          addScore(5000);
+          addMsg("サービス残業ボーナス!", 260, 200, "#7fd1ff", 22);
+          beep(990, 0.2, "triangle", 0.07, 300);
+          rollovers.forEach(x => { x.lit = false; });
+        }
+      }
+    }
+  }
+
+  // スタック検出(微振動で放置されたら小突く)
+  if (len(b.v.x, b.v.y) < 8 && b.p.y < 740) {
+    state.stuckTimer += dt;
+    if (state.stuckTimer > 2) {
+      b.v.x += (Math.random() - 0.5) * 120;
+      b.v.y -= 80;
+      state.stuckTimer = 0;
+    }
+  } else {
+    state.stuckTimer = 0;
+  }
+
+  if (b.p.y > H + 40) drainBall();
+}
+
+// ---------- 更新 ----------
+let last = performance.now();
+let acc = 0;
+const STEP = 1 / 240;
+
+function update(now) {
+  requestAnimationFrame(update);
+  let dt = (now - last) / 1000;
+  last = now;
+  dt = Math.min(dt, 1 / 30);
+  state.time += dt;
+
+  if (state.mode === "playing") {
+    // 残業時間は無情に積み上がる
+    if (state.ball && !state.ball.onPlunger) state.overtime += dt;
+    const newDay = Math.floor(state.overtime / 45) + 1;
+    if (newDay !== state.day) {
+      state.day = newDay;
+      addMsg("DAY " + state.day + " — 重力(納期圧)上昇", 260, 300, "#7fd1ff", 20);
+      beep(330, 0.2, "sawtooth", 0.06, -110);
+    }
+    if (state.charging) state.charge = Math.min(1, state.charge + dt / 0.9);
+    acc += dt;
+    while (acc >= STEP) {
+      stepPhysics(STEP);
+      acc -= STEP;
+    }
+  }
+
+  for (const s of slings) { s.flash = Math.max(0, s.flash - dt); s.cool = Math.max(0, s.cool - dt); }
+  for (const bp of bumpers) bp.flash = Math.max(0, bp.flash - dt);
+  for (const t of targets) t.flash = Math.max(0, t.flash - dt);
+  for (const m of state.messages) m.life -= dt;
+  state.messages = state.messages.filter(m => m.life > 0);
+  state.shake = Math.max(0, state.shake - dt);
+
+  draw();
+  updateHud();
+}
+
+// ---------- HUD ----------
+const hudScore = document.getElementById("hudScore");
+const hudHigh = document.getElementById("hudHigh");
+const hudBalls = document.getElementById("hudBalls");
+const hudOT = document.getElementById("hudOT");
+const hudDay = document.getElementById("hudDay");
+const hudMult = document.getElementById("hudMult");
+function updateHud() {
+  hudScore.textContent = state.score.toLocaleString();
+  hudHigh.textContent = state.high.toLocaleString();
+  hudBalls.textContent = "♥".repeat(Math.max(0, state.balls)) || "—";
+  hudOT.textContent = Math.floor(state.overtime) + "h";
+  hudDay.textContent = "DAY " + state.day;
+  hudMult.textContent = "×" + state.mult;
+}
+
+// ---------- 描画 ----------
+function draw() {
+  ctx.save();
+  if (state.shake > 0) {
+    ctx.translate((Math.random() - 0.5) * 6 * state.shake * 8, (Math.random() - 0.5) * 6 * state.shake * 8);
+  }
+  // 背景 — DAYが進むほど不穏に赤く
+  const heat = Math.min(1, (state.day - 1) / 8);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, `rgb(${18 + heat * 40}, ${14 - heat * 6}, ${26 - heat * 8})`);
+  g.addColorStop(1, `rgb(${10 + heat * 25}, 8, ${14 - heat * 4})`);
+  ctx.fillStyle = g;
+  ctx.fillRect(-10, -10, W + 20, H + 20);
+
+  // 壁
+  ctx.strokeStyle = "#3d4454";
+  ctx.lineWidth = 4;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  for (const s of segments) {
+    if (s.sling) continue;
+    ctx.moveTo(s.a.x, s.a.y);
+    ctx.lineTo(s.b.x, s.b.y);
+  }
+  ctx.stroke();
+
+  // スリングショット
+  for (const s of slings) {
+    ctx.fillStyle = s.flash > 0 ? "#ffd97a" : "#2a3242";
+    ctx.strokeStyle = s.flash > 0 ? "#ffb347" : "#4a5468";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(s.pts[0].x, s.pts[0].y);
+    for (let i = 1; i < s.pts.length; i++) ctx.lineTo(s.pts[i].x, s.pts[i].y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // ロールオーバー
+  for (const r of rollovers) {
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+    ctx.fillStyle = r.lit ? "rgba(127,209,255,0.35)" : "rgba(127,209,255,0.06)";
+    ctx.fill();
+    ctx.strokeStyle = r.lit ? "#7fd1ff" : "#38506a";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = r.lit ? "#dff2ff" : "#5a7a9a";
+    ctx.font = "bold 13px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(r.label, r.x, r.y + 1);
+  }
+
+  // バンパー
+  for (const bp of bumpers) {
+    const f = bp.flash > 0 ? 1 : 0;
+    ctx.beginPath();
+    ctx.arc(bp.x, bp.y, bp.r + f * 4, 0, Math.PI * 2);
+    ctx.fillStyle = f ? bp.color : "#1c2230";
+    ctx.fill();
+    ctx.strokeStyle = bp.color;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.fillStyle = f ? "#0d0f14" : bp.color;
+    ctx.font = "bold 15px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(bp.label, bp.x, bp.y + 1);
+  }
+
+  // ターゲット
+  for (const t of targets) {
+    if (t.alive) {
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
+      ctx.fillStyle = "#252d1c";
+      ctx.fill();
+      ctx.strokeStyle = "#9dff8a";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = "#9dff8a";
+      ctx.font = "bold 14px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(t.label, t.x, t.y + 1);
+    } else if (t.flash > 0) {
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.r + (0.4 - t.flash) * 30, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(157,255,138,${t.flash * 2})`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  // フリッパー
+  for (const f of [flipperL, flipperR]) {
+    const tip = flipperTip(f);
+    ctx.strokeStyle = "#e8e6e3";
+    ctx.lineWidth = f.r * 2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(f.pivot.x, f.pivot.y);
+    ctx.lineTo(tip.x, tip.y);
+    ctx.stroke();
+    ctx.strokeStyle = "#ff4d4d";
+    ctx.lineWidth = f.r * 2 - 8;
+    ctx.beginPath();
+    ctx.moveTo(f.pivot.x, f.pivot.y);
+    ctx.lineTo(tip.x, tip.y);
+    ctx.stroke();
+  }
+
+  // プランジャー(バネ)
+  {
+    const compress = state.ball && state.ball.onPlunger ? state.charge : 0;
+    const topY = PLUNGER_Y - 4 - compress * 16;
+    ctx.strokeStyle = "#8a8f98";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    const coils = 5;
+    for (let i = 0; i <= coils * 2; i++) {
+      const yy = topY + ((PLUNGER_Y + 30 - topY) * i) / (coils * 2);
+      const xx = 490 + (i % 2 === 0 ? -10 : 10);
+      if (i === 0) ctx.moveTo(490, topY);
+      else ctx.lineTo(xx, yy);
+    }
+    ctx.stroke();
+    if (compress > 0) {
+      ctx.fillStyle = "#ffb347";
+      ctx.fillRect(LANE_X + 6, PLUNGER_Y - 10 - 110 * compress, 6, 110 * compress);
+    }
+  }
+
+  // ボール
+  if (state.ball) {
+    const b = state.ball;
+    const bg = ctx.createRadialGradient(b.p.x - 3, b.p.y - 3, 1, b.p.x, b.p.y, BALL_R);
+    bg.addColorStop(0, "#ffffff");
+    bg.addColorStop(1, "#9aa2b0");
+    ctx.beginPath();
+    ctx.arc(b.p.x, b.p.y, BALL_R, 0, Math.PI * 2);
+    ctx.fillStyle = bg;
+    ctx.fill();
+  }
+
+  // フローティングメッセージ
+  for (const m of state.messages) {
+    const a = clamp(m.life / 1.4, 0, 1);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = m.color;
+    ctx.font = "bold " + m.size + "px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(m.text, m.x, m.y - (1.4 - m.life) * 30);
+    ctx.globalAlpha = 1;
+  }
+
+  // オーバーレイ
+  if (state.mode === "title") {
+    overlay();
+    ctx.fillStyle = "#ff4d4d";
+    ctx.font = "bold 42px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("デスマーチ", W / 2, 270);
+    ctx.fillStyle = "#e8e6e3";
+    ctx.fillText("ピンボール", W / 2, 320);
+    ctx.font = "15px sans-serif";
+    ctx.fillStyle = "#8a8f98";
+    ctx.fillText("バグ・仕様変更・会議を弾き返し、タスクを消化せよ。", W / 2, 380);
+    ctx.fillText("「納期厳守」を全て撃破すると倍率アップ。", W / 2, 404);
+    ctx.fillText("DAYが進むほど納期圧(重力)が増していく…", W / 2, 428);
+    ctx.fillStyle = "#ffb347";
+    ctx.font = "bold 20px sans-serif";
+    const blink = Math.sin(state.time * 5) > -0.3;
+    if (blink) ctx.fillText("スペースキー / タップ でプロジェクト開始", W / 2, 500);
+  } else if (state.mode === "gameover") {
+    overlay();
+    ctx.fillStyle = "#ff4d4d";
+    ctx.font = "bold 40px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("プロジェクト崩壊", W / 2, 290);
+    ctx.fillStyle = "#e8e6e3";
+    ctx.font = "20px sans-serif";
+    ctx.fillText("消化タスク: " + state.score.toLocaleString(), W / 2, 350);
+    ctx.fillText("累計残業: " + Math.floor(state.overtime) + "h (DAY " + state.day + ")", W / 2, 382);
+    if (state.score >= state.high && state.score > 0) {
+      ctx.fillStyle = "#ffb347";
+      ctx.fillText("★ 社内最速記録更新 ★", W / 2, 420);
+    }
+    ctx.fillStyle = "#ffb347";
+    ctx.font = "bold 18px sans-serif";
+    const blink = Math.sin(state.time * 5) > -0.3;
+    if (blink) ctx.fillText("R / タップ で再挑戦(次の現場へ)", W / 2, 480);
+  }
+  ctx.restore();
+}
+
+function overlay() {
+  ctx.fillStyle = "rgba(6, 8, 12, 0.82)";
+  ctx.fillRect(0, 0, W, H);
+}
+
+// ---------- 入力 ----------
+function pressLeft(down) { flipperL.pressed = down; if (down && state.mode === "playing") beep(160, 0.04, "square", 0.03); }
+function pressRight(down) { flipperR.pressed = down; if (down && state.mode === "playing") beep(160, 0.04, "square", 0.03); }
+
+function chargeStart() {
+  if (state.mode === "playing" && state.ball && state.ball.onPlunger) state.charging = true;
+}
+function chargeRelease() {
+  if (state.mode === "playing" && state.charging) launchBall();
+}
+
+window.addEventListener("keydown", (e) => {
+  if (e.repeat) return;
+  ensureAudio();
+  switch (e.code) {
+    case "ArrowLeft": case "KeyZ": case "KeyA":
+      pressLeft(true); e.preventDefault(); break;
+    case "ArrowRight": case "Slash": case "KeyL":
+      pressRight(true); e.preventDefault(); break;
+    case "Space": case "ArrowDown":
+      e.preventDefault();
+      if (state.mode === "title") startGame();
+      else if (state.mode === "gameover") startGame();
+      else chargeStart();
+      break;
+    case "KeyR":
+      if (state.mode !== "title") startGame();
+      break;
+    case "KeyM":
+      muted = !muted;
+      break;
+  }
+});
+window.addEventListener("keyup", (e) => {
+  switch (e.code) {
+    case "ArrowLeft": case "KeyZ": case "KeyA": pressLeft(false); break;
+    case "ArrowRight": case "Slash": case "KeyL": pressRight(false); break;
+    case "Space": case "ArrowDown": chargeRelease(); break;
+  }
+});
+
+// タッチ / マウス: 左半分=左フリッパー、右半分=右フリッパー
+// ボールがプランジャー上なら右下タップで発射チャージ
+const activePointers = new Map();
+canvas.addEventListener("pointerdown", (e) => {
+  ensureAudio();
+  e.preventDefault();
+  if (state.mode === "title" || state.mode === "gameover") { startGame(); return; }
+  const rect = canvas.getBoundingClientRect();
+  const x = ((e.clientX - rect.left) / rect.width) * W;
+  const y = ((e.clientY - rect.top) / rect.height) * H;
+  let role;
+  if (state.ball && state.ball.onPlunger && x > W * 0.7 && y > H * 0.6) {
+    role = "charge"; chargeStart();
+  } else if (x < W / 2) {
+    role = "L"; pressLeft(true);
+  } else {
+    role = "R"; pressRight(true);
+  }
+  activePointers.set(e.pointerId, role);
+});
+function pointerEnd(e) {
+  const role = activePointers.get(e.pointerId);
+  if (!role) return;
+  activePointers.delete(e.pointerId);
+  if (role === "L") pressLeft(false);
+  else if (role === "R") pressRight(false);
+  else if (role === "charge") chargeRelease();
+}
+canvas.addEventListener("pointerup", pointerEnd);
+canvas.addEventListener("pointercancel", pointerEnd);
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+// ---------- 起動 ----------
+window.__dmp = { state, bumpers, targets, rollovers }; // デバッグ/テスト用フック
+updateHud();
+requestAnimationFrame((t) => { last = t; update(t); });
+})();
+</script>
+</body>
+</html>
