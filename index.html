@@ -155,18 +155,21 @@ addSeg(466, 590, 341, 688, 0.4);          // 右インレーン誘導壁(フリ�
 
 // スリングショット(三角)
 const slings = [];
+// 頂点順: 背面上, 背面下, 正面下 — 最後の辺(正面の斜辺)だけがキック面。
+// 背面・底面はただの壁(キックすると背後の通路へ押し戻すループになるため)。
+// 誘導壁との間はボール径(18px)より広い通路を確保し、下端まで貫通させる。
 function addSling(pts, kickX, kickY) {
   const kl = len(kickX, kickY);
   const s = { pts, kick: V(kickX / kl, kickY / kl), flash: 0, cool: 0 };
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i], b = pts[(i + 1) % pts.length];
-    addSeg(a.x, a.y, b.x, b.y, 0.5, { sling: s });
+    const isKickFace = i === pts.length - 1;
+    addSeg(a.x, a.y, b.x, b.y, isKickFace ? 0.5 : 0.3, isKickFace ? { sling: s } : {});
   }
   slings.push(s);
 }
-// キックは常に盤面中央上方へ(ポケットに閉じ込められないように)
-addSling([V(115, 560), V(115, 645), V(180, 660)], 0.63, -0.78);
-addSling([V(395, 560), V(395, 645), V(330, 660)], -0.69, -0.72);
+addSling([V(135, 545), V(135, 625), V(195, 640)], 0.845, -0.534);
+addSling([V(375, 545), V(375, 625), V(315, 640)], -0.845, -0.534);
 
 // バンパー(円形)— デスマの三大災厄
 const bumpers = [
@@ -180,7 +183,7 @@ const targets = [
   { x: 58,  y: 300, r: 15, label: "納", alive: true, flash: 0 },
   { x: 80,  y: 375, r: 15, label: "期", alive: true, flash: 0 },
   { x: 108, y: 450, r: 15, label: "厳", alive: true, flash: 0 },
-  { x: 142, y: 520, r: 15, label: "守", alive: true, flash: 0 },
+  { x: 138, y: 505, r: 15, label: "守", alive: true, flash: 0 },
 ];
 
 // ロールオーバー(残・業・代 — 全点灯でサービス残業ボーナス)
@@ -253,6 +256,8 @@ function newBallOnPlunger() {
   state.charging = false;
   state.saveUsed = false;
   state.stuckTimer = 0;
+  state.anchor = null;
+  state.anchorTimer = 0;
 }
 
 function startGame() {
@@ -476,6 +481,24 @@ function stepPhysics(dt) {
     }
   } else {
     state.stuckTimer = 0;
+  }
+
+  // 停滞検出フェイルセーフ: 同じ場所に8秒留まったら督促キックで中央へ排出
+  if (!state.anchor || len(b.p.x - state.anchor.x, b.p.y - state.anchor.y) > 45) {
+    state.anchor = V(b.p.x, b.p.y);
+    state.anchorTimer = 0;
+  } else {
+    state.anchorTimer += dt;
+    if (state.anchorTimer > 8) {
+      let dx = 260 - b.p.x, dy = 320 - b.p.y;
+      const dl = len(dx, dy) || 1;
+      b.v.x = (dx / dl) * 560;
+      b.v.y = (dy / dl) * 560;
+      addMsg("進捗どうですか??", b.p.x, b.p.y - 30, "#ff4d4d", 18);
+      beep(880, 0.12, "square", 0.06, -300);
+      state.anchor = null;
+      state.anchorTimer = 0;
+    }
   }
 
   if (b.p.y > H + 40) drainBall();
