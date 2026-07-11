@@ -168,22 +168,154 @@ function addSling(pts, kickX, kickY) {
   }
   slings.push(s);
 }
-addSling([V(135, 545), V(135, 625), V(195, 640)], 0.845, -0.534);
-addSling([V(375, 545), V(375, 625), V(315, 640)], -0.845, -0.534);
+// 下端は y=614 で止め、フリッパー(y≈690)との間にボールが余裕で通る
+// 隙間(誘導壁まで垂直距離68px以上)を確保する。
+addSling([V(140, 530), V(140, 600), V(196, 614)], 0.831, -0.554);
+addSling([V(380, 530), V(380, 600), V(324, 614)], -0.831, -0.554);
 
-// バンパー(円形)— デスマの三大災厄
+// バンパー(円形)— デスマの五大災厄
 const bumpers = [
-  { x: 170, y: 255, r: 26, label: "バグ",  color: "#ff4d4d", flash: 0 },
-  { x: 330, y: 255, r: 26, label: "仕様",  color: "#ffb347", flash: 0 },
-  { x: 250, y: 370, r: 26, label: "会議",  color: "#7fd1ff", flash: 0 },
+  { x: 170, y: 240, r: 24, label: "バグ", color: "#4cd44c", sprite: "bug",   flash: 0 },
+  { x: 330, y: 240, r: 24, label: "仕様", color: "#ffb347", sprite: "spec",  flash: 0 },
+  { x: 250, y: 330, r: 24, label: "会議", color: "#7fd1ff", sprite: "slime", flash: 0 },
+  { x: 125, y: 325, r: 24, label: "障害", color: "#ff4d4d", sprite: "bomb",  flash: 0 },
+  { x: 395, y: 325, r: 24, label: "炎上", color: "#ff7a2a", sprite: "flame", flash: 0 },
 ];
+
+// ---------- FF6風 16×16 ドット絵スプライト ----------
+// '.'は透明、他の文字はパレット参照。オフスクリーンcanvasに描いて
+// imageSmoothingEnabled=false の最近傍拡大でドット感を出す。
+const SPRITE_DATA = {
+  bug: { // バグ: 緑のカブトムシ型モンスター
+    pal: { o: "#0e2a10", g: "#4cd44c", d: "#2c8f2c", w: "#ffffff", k: "#111111" },
+    rows: [
+      "....o......o....",
+      "...o.o....o.o...",
+      "...o..o..o..o...",
+      "....oooooooo....",
+      "...oggggggggo...",
+      "..ogwkggggwkgo..",
+      "..oggggggggggo..",
+      ".ogggddddddgggo.",
+      ".ogggddddddgggo.",
+      ".oggggggggggggo.",
+      "..oggggggggggo..",
+      "..odggggggggdo..",
+      "...oddddddddo...",
+      "..o.oooooooo.o..",
+      ".o....o..o....o.",
+      "................",
+    ],
+  },
+  spec: { // 仕様変更: 目のある仕様書(朱印付き)
+    pal: { o: "#3a3226", w: "#f2ead8", s: "#c9b98f", k: "#16120c", r: "#d43c3c" },
+    rows: [
+      "................",
+      "...oooooooooo...",
+      "..owwwwwwwwwso..",
+      "..owwwwwwwwwso..",
+      "..owkwwwwwkwso..",
+      "..owwwwwwwwwso..",
+      "..owsssssswwso..",
+      "..owwwwwwwwwso..",
+      "..owsssswwwwso..",
+      "..owwwwwwwwwso..",
+      "..owssssssswso..",
+      "..owwwwwwwwwso..",
+      "..owrrwwwwwwso..",
+      "..owwswwswwsso..",
+      "..oo.oo.oo.oo...",
+      "................",
+    ],
+  },
+  slime: { // 会議: ネクタイを締めた青スライム
+    pal: { o: "#101a2e", b: "#4c7fd4", d: "#2c56a0", w: "#ffffff", k: "#111111", r: "#d43c3c" },
+    rows: [
+      "................",
+      "......oooo......",
+      "....oobbbboo....",
+      "...obbbbbbbbo...",
+      "..obbbbbbbbbbo..",
+      "..obwkbbbbwkbo..",
+      "..obbbbbbbbbbo..",
+      ".obbbbbrrbbbbbo.",
+      ".obbbbrrrrbbbbo.",
+      ".obbbbbrrbbbbbo.",
+      ".obbbbbrrbbbbbo.",
+      ".obbddbrrbddbbo.",
+      "..obbddddddbbo..",
+      "...oobbbbbboo...",
+      "....oooooooo....",
+      "................",
+    ],
+  },
+  bomb: { // 本番障害: FF名物ボム
+    pal: { o: "#1a0e08", b: "#e8702a", s: "#a34a16", w: "#ffffff", k: "#141414", f: "#ffd23c" },
+    rows: [
+      ".........ff.....",
+      "........off.....",
+      "........o.......",
+      "....oooooooo....",
+      "...obbbbbbbbo...",
+      "..obbwkbbwkbbo..",
+      ".obbbbbbbbbbbbo.",
+      ".obbbkkkkkkbbbo.",
+      ".obbkkwwwwkkbbo.",
+      ".obbbkkkkkkbbbo.",
+      ".obbbbbbbbbbbso.",
+      ".obbbbbbbbbsso..",
+      "..obbbbbbbsso...",
+      "...obbbbbsso....",
+      "....oooooooo....",
+      "................",
+    ],
+  },
+  flame: { // 炎上: 火の玉
+    pal: { d: "#c22e10", r: "#ff5a2a", y: "#ffd23c", w: "#fff8e8" },
+    rows: [
+      "......d.........",
+      ".....dr....d....",
+      "....drr...dr....",
+      "....drrr.drr....",
+      "...drrrrrrrrd...",
+      "...drryyyrrrd...",
+      "..drryyyyyyrrd..",
+      "..drryyyyyyrrd..",
+      ".drryyywwyyyrrd.",
+      ".drryywwwwyyrrd.",
+      ".drryywwwwyyrrd.",
+      ".ddrryywwyyrrdd.",
+      "..ddrryyyyrrdd..",
+      "...ddrryyrrdd...",
+      "....ddrrrrdd....",
+      "................",
+    ],
+  },
+};
+function buildSprite(def) {
+  const c = document.createElement("canvas");
+  c.width = 16; c.height = 16;
+  const g = c.getContext("2d");
+  def.rows.forEach((row, y) => {
+    for (let x = 0; x < 16; x++) {
+      const ch = row[x];
+      if (ch !== ".") {
+        g.fillStyle = def.pal[ch];
+        g.fillRect(x, y, 1, 1);
+      }
+    }
+  });
+  return c;
+}
+const SPRITES = {};
+for (const key in SPRITE_DATA) SPRITES[key] = buildSprite(SPRITE_DATA[key]);
 
 // 納期厳守ターゲット(全部消すとボーナス+倍率UP)
 const targets = [
   { x: 58,  y: 300, r: 15, label: "納", alive: true, flash: 0 },
   { x: 80,  y: 375, r: 15, label: "期", alive: true, flash: 0 },
   { x: 108, y: 450, r: 15, label: "厳", alive: true, flash: 0 },
-  { x: 138, y: 505, r: 15, label: "守", alive: true, flash: 0 },
+  { x: 145, y: 490, r: 15, label: "守", alive: true, flash: 0 },
 ];
 
 // ロールオーバー(残・業・代 — 全点灯でサービス残業ボーナス)
@@ -615,21 +747,38 @@ function draw() {
     ctx.fillText(r.label, r.x, r.y + 1);
   }
 
-  // バンパー
+  // バンパー(FF6風ドット絵)
+  ctx.imageSmoothingEnabled = false;
   for (const bp of bumpers) {
-    const f = bp.flash > 0 ? 1 : 0;
+    const f = bp.flash > 0;
+    // 台座
     ctx.beginPath();
-    ctx.arc(bp.x, bp.y, bp.r + f * 4, 0, Math.PI * 2);
-    ctx.fillStyle = f ? bp.color : "#1c2230";
+    ctx.arc(bp.x, bp.y, bp.r + (f ? 4 : 0), 0, Math.PI * 2);
+    ctx.fillStyle = "#141824";
     ctx.fill();
     ctx.strokeStyle = bp.color;
-    ctx.lineWidth = 3;
+    ctx.lineWidth = f ? 4 : 2;
+    ctx.globalAlpha = f ? 1 : 0.5;
     ctx.stroke();
-    ctx.fillStyle = f ? "#0d0f14" : bp.color;
-    ctx.font = "bold 15px sans-serif";
+    ctx.globalAlpha = 1;
+    if (f) {
+      ctx.beginPath();
+      ctx.arc(bp.x, bp.y, bp.r + 9, 0, Math.PI * 2);
+      ctx.strokeStyle = bp.color;
+      ctx.globalAlpha = bp.flash * 4;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    // スプライト(被弾時は少し拡大)
+    const size = f ? 54 : 46;
+    ctx.drawImage(SPRITES[bp.sprite], bp.x - size / 2, bp.y - size / 2 - 1, size, size);
+    // ラベル
+    ctx.fillStyle = bp.color;
+    ctx.font = "bold 11px sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(bp.label, bp.x, bp.y + 1);
+    ctx.fillText(bp.label, bp.x, bp.y + bp.r + 11);
   }
 
   // ターゲット
