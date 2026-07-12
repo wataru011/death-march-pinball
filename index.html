@@ -322,6 +322,27 @@ const SPRITE_DATA = {
       "................",
     ],
   },
+  stakeholder: { // ステークホルダー: スーツ+眼鏡+口ひげの重役
+    pal: { o: "#1a1410", s: "#f0c8a0", h: "#c8c8c8", k: "#16120c", g: "#3a3228", j: "#3a3f52", t: "#d43c3c" },
+    rows: [
+      "................",
+      "....oooooooo....",
+      "...ohssssssho...",
+      "..ohssssssssho..",
+      "..osgggsgggso...",
+      "..osgkgsgkgso...",
+      "..ossssssssso...",
+      "..osskkkkssso...",
+      "...osskkssso....",
+      "....oossoo......",
+      "..ojjjottojjjo..",
+      ".ojjjjottojjjjo.",
+      ".ojjjjjttjjjjjo.",
+      ".ojjjjjttjjjjjo.",
+      "..oojjjjjjjjoo..",
+      "................",
+    ],
+  },
   flame: { // 炎上: 火の玉
     pal: { d: "#c22e10", r: "#ff5a2a", y: "#ffd23c", w: "#fff8e8" },
     rows: [
@@ -419,6 +440,10 @@ const state = {
   messages: [],
   shake: 0,
   time: 0,
+  boss: null,          // ステークホルダー {x,y,tx,ty,r,hp,maxHp,hitCool,flash,phase}
+  bossTimer: 15,       // 次の襲来までの秒数
+  bossKills: 0,
+  extension: 0,        // 獲得した納期延長(DAYをこの分だけ引き戻す)
 };
 
 function addMsg(text, x, y, color = "#fff", size = 18) {
@@ -452,6 +477,10 @@ function startGame() {
   state.overtime = 0;
   state.day = 1;
   state.messages = [];
+  state.boss = null;
+  state.bossTimer = 15;
+  state.bossKills = 0;
+  state.extension = 0;
   targets.forEach(t => { t.alive = true; });
   rollovers.forEach(r => { r.lit = false; });
   newBallOnPlunger();
@@ -469,6 +498,70 @@ function launchBall() {
   state.charge = 0;
   beep(180, 0.25, "sawtooth", 0.07, 700);
   addMsg("出社…", 490, 640, "#fffdf6", 14);
+}
+
+// ---------- ステークホルダー(ボス) ----------
+// 盤面中央をのんびり徘徊する。ボールを当ててHPを削り切ると納期延長。
+function spawnBoss() {
+  const maxHp = Math.min(6, 3 + state.bossKills);
+  const bs = { x: 250, y: 210, tx: 250, ty: 320, r: 25, hp: maxHp, maxHp, hitCool: 0, flash: 0, phase: 0 };
+  bossPickTarget(bs);
+  state.boss = bs;
+  addMsg("ステークホルダー襲来!!", 260, 250, "#e8542e", 22);
+  beep(140, 0.4, "sawtooth", 0.07, -60);
+}
+function bossPickTarget(bs) {
+  bs.tx = 90 + Math.random() * 310;
+  bs.ty = 200 + Math.random() * 260;
+}
+function updateBoss(dt) {
+  if (!state.boss) {
+    state.bossTimer -= dt;
+    if (state.bossTimer <= 0) spawnBoss();
+    return;
+  }
+  const bs = state.boss;
+  bs.phase += dt;
+  bs.hitCool = Math.max(0, bs.hitCool - dt);
+  bs.flash = Math.max(0, bs.flash - dt);
+  const dx = bs.tx - bs.x, dy = bs.ty - bs.y;
+  const d = len(dx, dy);
+  if (d < 14) {
+    bossPickTarget(bs);
+  } else {
+    const sp = 55;
+    bs.x += (dx / d) * sp * dt;
+    bs.y += (dy / d) * sp * dt;
+  }
+}
+function hitBoss(b) {
+  const bs = state.boss;
+  if (!bs || !collideCircle(b, bs, 0.5)) return;
+  if (bs.hitCool > 0) return;
+  bs.hitCool = 0.4;
+  let nx = b.p.x - bs.x, ny = b.p.y - bs.y;
+  const d = len(nx, ny) || 1;
+  b.v.x += (nx / d) * 300;
+  b.v.y += (ny / d) * 300;
+  bs.hp--;
+  bs.flash = 0.25;
+  addScore(500);
+  state.shake = 0.15;
+  burst(bs.x, bs.y, ["#3a3f52", "#f0c8a0", "#fffdf6"], 8, 260);
+  beep(200, 0.1, "square", 0.06, -80);
+  if (bs.hp <= 0) {
+    state.boss = null;
+    state.bossKills++;
+    state.bossTimer = 22;
+    state.extension++;
+    addScore(3000);
+    burst(bs.x, bs.y, ["#e8912e", "#e8542e", "#63c74d", "#57b9ff", "#fffdf6"], 32, 400);
+    addMsg("ステークホルダー撃破!", bs.x, clamp(bs.y - 20, 60, 700), "#e8542e", 22);
+    addMsg("納期延長!! 納期圧ダウン", 260, 320, "#3a7d2c", 24);
+    beep(660, 0.3, "triangle", 0.08, 440);
+  } else {
+    addMsg(["「進捗は?」", "「まだなの?」", "「話が違う」"][(Math.random() * 3) | 0], bs.x, bs.y - 40, "#3a3f52", 15);
+  }
 }
 
 function drainBall() {
@@ -606,6 +699,8 @@ function stepPhysics(dt) {
     }
   }
 
+  hitBoss(b);
+
   for (const t of targets) {
     if (t.alive && collideCircle(b, t, 0.7)) {
       t.alive = false;
@@ -693,12 +788,17 @@ function update(now) {
   if (state.mode === "playing") {
     // 残業時間は無情に積み上がる
     if (state.ball && !state.ball.onPlunger) state.overtime += dt;
-    const newDay = Math.floor(state.overtime / 45) + 1;
+    // ボス撃破で得た納期延長(extension)の分だけDAYを引き戻す
+    const newDay = Math.max(1, Math.floor(state.overtime / 45) + 1 - state.extension);
     if (newDay !== state.day) {
+      const up = newDay > state.day;
       state.day = newDay;
-      addMsg("DAY " + state.day + " — 重力(納期圧)上昇", 260, 300, "#57b9ff", 20);
-      beep(330, 0.2, "sawtooth", 0.06, -110);
+      if (up) {
+        addMsg("DAY " + state.day + " — 重力(納期圧)上昇", 260, 300, "#57b9ff", 20);
+        beep(330, 0.2, "sawtooth", 0.06, -110);
+      }
     }
+    updateBoss(dt);
     if (state.charging) state.charge = Math.min(1, state.charge + dt / 0.9);
     acc += dt;
     while (acc >= STEP) {
@@ -914,6 +1014,41 @@ function draw() {
     }
   }
 
+  // ステークホルダー(ボス)— 盤面を徘徊する重役
+  if (state.boss) {
+    const bs = state.boss;
+    const bob = Math.sin(bs.phase * 6) * 2;
+    ctx.beginPath();
+    ctx.ellipse(bs.x, bs.y + 27, 19, 6, 0, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0,0,0,0.2)";
+    ctx.fill();
+    const size = bs.flash > 0 ? 58 : 52;
+    ctx.save();
+    if (bs.flash > 0 && Math.floor(bs.flash * 24) % 2 === 0) ctx.globalAlpha = 0.45;
+    ctx.drawImage(SPRITES.stakeholder, bs.x - size / 2, bs.y - size / 2 + bob, size, size);
+    ctx.restore();
+    // HPピップ
+    for (let i = 0; i < bs.maxHp; i++) {
+      const px = bs.x - (bs.maxHp - 1) * 5.5 + i * 11;
+      ctx.beginPath();
+      ctx.arc(px, bs.y - 37 + bob, 4, 0, Math.PI * 2);
+      ctx.fillStyle = i < bs.hp ? "#e8542e" : "#e8dcc2";
+      ctx.fill();
+      ctx.strokeStyle = "#7a2a12";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    // 名前ピル
+    rrect(bs.x - 48, bs.y + 32, 96, 15, 7);
+    ctx.fillStyle = "#3a3f52";
+    ctx.fill();
+    ctx.font = "bold 9px " + FONT;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText("ステークホルダー", bs.x, bs.y + 40);
+  }
+
   // フリッパー — チャンキーな赤 + ハイライト
   ctx.lineCap = "round";
   for (const f of [flipperL, flipperR]) {
@@ -1013,6 +1148,7 @@ function draw() {
     ctx.fillText("バグ・仕様変更・会議を弾き返し、タスクを消化せよ。", W / 2, 372);
     ctx.fillText("「納期厳守」を全て撃破すると倍率アップ。", W / 2, 398);
     ctx.fillText("DAYが進むほど納期圧(重力)が増していく…", W / 2, 424);
+    ctx.fillText("徘徊するステークホルダーを倒せば納期は延びる。", W / 2, 450);
     const blink = Math.sin(state.time * 5) > -0.3;
     if (blink) {
       rrect(W / 2 - 165, 478, 330, 44, 22);
