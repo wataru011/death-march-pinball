@@ -79,7 +79,7 @@
   </div>
   <canvas id="game" width="520" height="800"></canvas>
   <div id="controls">
-    <b>←</b>/<b>Z</b> 左フリッパー · <b>→</b>/<b>/</b> 右フリッパー · <b>スペース長押し</b> 発射 · <b>M</b> ミュート · <b>R</b> リスタート — スマホ: 画面左右タップ
+    <b>←</b>/<b>Z</b> 左フリッパー · <b>→</b>/<b>/</b> 右フリッパー · <b>スペース長押し</b> 発射 · <b>M</b> ミュート · <b>R</b> リスタート — スマホ: 左右タップ / 発射待ち中はどこでも長押し→離して発射
   </div>
 </div>
 <script>
@@ -130,7 +130,7 @@ const ARC_R = 250;
 const LANE_X = 470;       // 発射レーン内壁
 const PLUNGER_Y = 758;    // プランジャー床
 
-const segments = []; // {a, b, e(反発), sling?}
+const segments = []; // {a, b, e(反発)}
 function addSeg(ax, ay, bx, by, e = 0.5, opts = {}) {
   segments.push(Object.assign({ a: V(ax, ay), b: V(bx, by), e }, opts));
 }
@@ -153,33 +153,19 @@ addSeg(LANE_X + 2, PLUNGER_Y, 508, PLUNGER_Y, 0.3); // プランジャー床
 addSeg(10, 590, 179, 688, 0.4);           // 左インレーン誘導壁(フリッパー軸の真上まで)
 addSeg(466, 590, 341, 688, 0.4);          // 右インレーン誘導壁(フリッパー軸の真上まで)
 
-// スリングショット(三角)
-const slings = [];
-// 頂点順: 背面上, 背面下, 正面下 — 最後の辺(正面の斜辺)だけがキック面。
-// 背面・底面はただの壁(キックすると背後の通路へ押し戻すループになるため)。
-// 誘導壁との間はボール径(18px)より広い通路を確保し、下端まで貫通させる。
-function addSling(pts, kickX, kickY) {
-  const kl = len(kickX, kickY);
-  const s = { pts, kick: V(kickX / kl, kickY / kl), flash: 0, cool: 0 };
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i], b = pts[(i + 1) % pts.length];
-    const isKickFace = i === pts.length - 1;
-    addSeg(a.x, a.y, b.x, b.y, isKickFace ? 0.5 : 0.3, isKickFace ? { sling: s } : {});
-  }
-  slings.push(s);
-}
-// 下端は y=614 で止め、フリッパー(y≈690)との間にボールが余裕で通る
-// 隙間(誘導壁まで垂直距離68px以上)を確保する。
-addSling([V(140, 530), V(140, 600), V(196, 614)], 0.831, -0.554);
-addSling([V(380, 530), V(380, 600), V(324, 614)], -0.831, -0.554);
+// 三角バンパー(スリングショット)は廃止し、すべて丸バンパーに統一。
+// 円形は凸形状なのでボールが挟まる・跳ね続けるポケットが構造的にできない。
 
-// バンパー(円形)— デスマの五大災厄
+// バンパー(丸型のみ)— デスマの八大災厄
 const bumpers = [
-  { x: 170, y: 240, r: 24, label: "バグ", color: "#4cd44c", sprite: "bug",   flash: 0 },
-  { x: 330, y: 240, r: 24, label: "仕様", color: "#ffb347", sprite: "spec",  flash: 0 },
-  { x: 250, y: 330, r: 24, label: "会議", color: "#7fd1ff", sprite: "slime", flash: 0 },
-  { x: 125, y: 325, r: 24, label: "障害", color: "#ff4d4d", sprite: "bomb",  flash: 0 },
-  { x: 395, y: 325, r: 24, label: "炎上", color: "#ff7a2a", sprite: "flame", flash: 0 },
+  { x: 170, y: 240, r: 24, label: "バグ", color: "#4cd44c", sprite: "bug",      flash: 0 },
+  { x: 330, y: 240, r: 24, label: "仕様", color: "#ffb347", sprite: "spec",     flash: 0 },
+  { x: 250, y: 330, r: 24, label: "会議", color: "#7fd1ff", sprite: "slime",    flash: 0 },
+  { x: 125, y: 325, r: 24, label: "障害", color: "#ff4d4d", sprite: "bomb",     flash: 0 },
+  { x: 395, y: 325, r: 24, label: "炎上", color: "#ff7a2a", sprite: "flame",    flash: 0 },
+  { x: 250, y: 160, r: 24, label: "納期", color: "#e04848", sprite: "clock",    flash: 0 },
+  { x: 160, y: 560, r: 22, label: "徹夜", color: "#d8c9a0", sprite: "coffee",   flash: 0 },
+  { x: 360, y: 560, r: 22, label: "休出", color: "#ff6b6b", sprite: "calendar", flash: 0 },
 ];
 
 // ---------- FF6風 16×16 ドット絵スプライト ----------
@@ -267,6 +253,69 @@ const SPRITE_DATA = {
       "..obbbbbbbsso...",
       "...obbbbbsso....",
       "....oooooooo....",
+      "................",
+    ],
+  },
+  clock: { // 納期: 赤い目覚まし時計
+    pal: { o: "#241014", r: "#e04848", s: "#8f2430", w: "#f6f2e8", k: "#141414" },
+    rows: [
+      "...oo......oo...",
+      "..orro....orro..",
+      "....orrrrrro....",
+      "...orrwwwwrro...",
+      "..orwwwwwwwwro..",
+      "..orwwwkwwwwro..",
+      ".orwwwwkwwwwwro.",
+      ".orwwwwkkkwwwro.",
+      ".orwwwwwwkwwwro.",
+      ".orwwwwwwwwwwro.",
+      "..orwwwwwwwwro..",
+      "..orrwwwwwwrro..",
+      "...orrrrrrrro...",
+      "...oo.oooo.oo...",
+      "..oo........oo..",
+      "................",
+    ],
+  },
+  coffee: { // 徹夜: 湯気の立つコーヒー
+    pal: { o: "#1c140c", w: "#e8e0d0", d: "#b8a888", b: "#6b3a1e", s: "#8a8f98" },
+    rows: [
+      ".....s....s.....",
+      "....s....s......",
+      ".....s....s.....",
+      "....s....s......",
+      "...oooooooooo...",
+      "..owbbbbbbbbwo..",
+      "..owwwwwwwwwwo..",
+      "..owwwwwwwwwwo..",
+      "..owwwwwwwwwwo..",
+      "...owwwwwwwwo...",
+      "...owwwwwwwwo...",
+      "....owwwwwwo....",
+      ".....oooooo.....",
+      "....oddddddo....",
+      "...oooooooooo...",
+      "................",
+    ],
+  },
+  calendar: { // 休出: 赤バツの付いたカレンダー
+    pal: { o: "#20180c", w: "#f2ead8", r: "#d43c3c", k: "#16120c" },
+    rows: [
+      "................",
+      "....o......o....",
+      "..oooooooooooo..",
+      "..orrrrrrrrrro..",
+      "..orrrrrrrrrro..",
+      "..owwwwwwwwwwo..",
+      "..owkwkwkwkwwo..",
+      "..owwwwwwwwwwo..",
+      "..owrwwwwwrwwo..",
+      "..owwrwwwrwwwo..",
+      "..owwwrwrwwwwo..",
+      "..owwwwrwwwwwo..",
+      "..owwwrwrwwwwo..",
+      "..owwrwwwrwwwo..",
+      "..oooooooooooo..",
       "................",
     ],
   },
@@ -464,20 +513,6 @@ function collideSeg(b, s) {
     // 摩擦(接線方向をわずかに減衰)
     b.v.x *= 0.995; b.v.y *= 0.995;
   }
-  if (s.sling && s.sling.cool <= 0) {
-    const sl = s.sling;
-    // 方向を毎回少し散らして安定ループ(自動加点)を防ぐ
-    const jitter = (Math.random() - 0.5) * 0.4;
-    const ca = Math.cos(jitter), sa = Math.sin(jitter);
-    const kx = sl.kick.x * ca - sl.kick.y * sa;
-    const ky = sl.kick.x * sa + sl.kick.y * ca;
-    const sp = 450 + Math.random() * 120;
-    b.v.x = kx * sp;
-    b.v.y = ky * sp;
-    sl.flash = 0.15; sl.cool = 0.6;
-    addScore(50);
-    beep(520 + Math.random() * 120, 0.05, "square", 0.05);
-  }
   return true;
 }
 
@@ -665,7 +700,6 @@ function update(now) {
     }
   }
 
-  for (const s of slings) { s.flash = Math.max(0, s.flash - dt); s.cool = Math.max(0, s.cool - dt); }
   for (const bp of bumpers) bp.flash = Math.max(0, bp.flash - dt);
   for (const t of targets) t.flash = Math.max(0, t.flash - dt);
   for (const m of state.messages) m.life -= dt;
@@ -712,24 +746,10 @@ function draw() {
   ctx.lineCap = "round";
   ctx.beginPath();
   for (const s of segments) {
-    if (s.sling) continue;
     ctx.moveTo(s.a.x, s.a.y);
     ctx.lineTo(s.b.x, s.b.y);
   }
   ctx.stroke();
-
-  // スリングショット
-  for (const s of slings) {
-    ctx.fillStyle = s.flash > 0 ? "#ffd97a" : "#2a3242";
-    ctx.strokeStyle = s.flash > 0 ? "#ffb347" : "#4a5468";
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(s.pts[0].x, s.pts[0].y);
-    for (let i = 1; i < s.pts.length; i++) ctx.lineTo(s.pts[i].x, s.pts[i].y);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  }
 
   // ロールオーバー
   for (const r of rollovers) {
@@ -963,9 +983,9 @@ canvas.addEventListener("pointerdown", (e) => {
   if (state.mode === "title" || state.mode === "gameover") { startGame(); return; }
   const rect = canvas.getBoundingClientRect();
   const x = ((e.clientX - rect.left) / rect.width) * W;
-  const y = ((e.clientY - rect.top) / rect.height) * H;
   let role;
-  if (state.ball && state.ball.onPlunger && x > W * 0.7 && y > H * 0.6) {
+  if (state.ball && state.ball.onPlunger) {
+    // 発射待ちの間は画面のどこを触ってもチャージ→離して発射
     role = "charge"; chargeStart();
   } else if (x < W / 2) {
     role = "L"; pressLeft(true);
