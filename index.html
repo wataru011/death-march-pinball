@@ -6,18 +6,19 @@
 <title>デスマーチ・ピンボール</title>
 <style>
   :root {
-    --bg: #0d0f14;
-    --panel: #161a22;
-    --accent: #ff4d4d;
-    --amber: #ffb347;
-    --text: #e8e6e3;
-    --dim: #8a8f98;
+    --bg: #12333a;
+    --panel: #f7ead0;
+    --line: #6b4226;
+    --accent: #e8542e;
+    --amber: #e8912e;
+    --text: #4a2c14;
+    --dim: #9a7d54;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
-    background: var(--bg);
+    background: radial-gradient(ellipse at 50% 20%, #1a4a52 0%, var(--bg) 60%, #0c2328 100%);
     color: var(--text);
-    font-family: "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", sans-serif;
+    font-family: "M PLUS Rounded 1c", "Hiragino Maru Gothic ProN", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", sans-serif;
     height: 100%;
     overflow: hidden;
     touch-action: none;
@@ -38,8 +39,9 @@
     justify-content: space-between;
     align-items: center;
     background: var(--panel);
-    border: 1px solid #2a2f3a;
-    border-radius: 8px;
+    border: 3px solid var(--line);
+    border-radius: 14px;
+    box-shadow: 0 4px 0 rgba(0,0,0,0.25);
     padding: 6px 12px;
     font-size: clamp(10px, 2.6vw, 14px);
     letter-spacing: 0.02em;
@@ -49,22 +51,23 @@
   #hud .value { font-weight: 700; font-variant-numeric: tabular-nums; }
   #hud .value.score { color: var(--amber); }
   #hud .value.hp { color: var(--accent); letter-spacing: 0.1em; }
-  #hud .value.day { color: #7fd1ff; }
+  #hud .value.day { color: #2e86c8; }
   canvas {
-    background: #000;
-    border: 1px solid #2a2f3a;
-    border-radius: 8px;
+    background: #f7ecd2;
+    border: 4px solid var(--line);
+    border-radius: 16px;
+    box-shadow: 0 6px 0 rgba(0,0,0,0.28);
     display: block;
     max-width: 96vw;
     max-height: calc(100% - 96px);
     height: auto;
   }
   #controls {
-    color: var(--dim);
+    color: #a8cfc6;
     font-size: clamp(9px, 2.2vw, 12px);
     text-align: center;
   }
-  #controls b { color: var(--text); }
+  #controls b { color: #ffffff; }
 </style>
 </head>
 <body>
@@ -79,7 +82,7 @@
   </div>
   <canvas id="game" width="520" height="800"></canvas>
   <div id="controls">
-    <b>←</b>/<b>Z</b> 左フリッパー · <b>→</b>/<b>/</b> 右フリッパー · <b>スペース長押し</b> 発射 · <b>M</b> ミュート · <b>R</b> リスタート — スマホ: 画面左右タップ
+    <b>←</b>/<b>Z</b> 左フリッパー · <b>→</b>/<b>/</b> 右フリッパー · <b>スペース長押し</b> 発射 · <b>M</b> ミュート · <b>R</b> リスタート — スマホ: 左右タップ / 発射待ち中はどこでも長押し→離して発射
   </div>
 </div>
 <script>
@@ -130,7 +133,7 @@ const ARC_R = 250;
 const LANE_X = 470;       // 発射レーン内壁
 const PLUNGER_Y = 758;    // プランジャー床
 
-const segments = []; // {a, b, e(反発), sling?}
+const segments = []; // {a, b, e(反発)}
 function addSeg(ax, ay, bx, by, e = 0.5, opts = {}) {
   segments.push(Object.assign({ a: V(ax, ay), b: V(bx, by), e }, opts));
 }
@@ -153,33 +156,19 @@ addSeg(LANE_X + 2, PLUNGER_Y, 508, PLUNGER_Y, 0.3); // プランジャー床
 addSeg(10, 590, 179, 688, 0.4);           // 左インレーン誘導壁(フリッパー軸の真上まで)
 addSeg(466, 590, 341, 688, 0.4);          // 右インレーン誘導壁(フリッパー軸の真上まで)
 
-// スリングショット(三角)
-const slings = [];
-// 頂点順: 背面上, 背面下, 正面下 — 最後の辺(正面の斜辺)だけがキック面。
-// 背面・底面はただの壁(キックすると背後の通路へ押し戻すループになるため)。
-// 誘導壁との間はボール径(18px)より広い通路を確保し、下端まで貫通させる。
-function addSling(pts, kickX, kickY) {
-  const kl = len(kickX, kickY);
-  const s = { pts, kick: V(kickX / kl, kickY / kl), flash: 0, cool: 0 };
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i], b = pts[(i + 1) % pts.length];
-    const isKickFace = i === pts.length - 1;
-    addSeg(a.x, a.y, b.x, b.y, isKickFace ? 0.5 : 0.3, isKickFace ? { sling: s } : {});
-  }
-  slings.push(s);
-}
-// 下端は y=614 で止め、フリッパー(y≈690)との間にボールが余裕で通る
-// 隙間(誘導壁まで垂直距離68px以上)を確保する。
-addSling([V(140, 530), V(140, 600), V(196, 614)], 0.831, -0.554);
-addSling([V(380, 530), V(380, 600), V(324, 614)], -0.831, -0.554);
+// 三角バンパー(スリングショット)は廃止し、すべて丸バンパーに統一。
+// 円形は凸形状なのでボールが挟まる・跳ね続けるポケットが構造的にできない。
 
-// バンパー(円形)— デスマの五大災厄
+// バンパー(丸型のみ)— デスマの八大災厄
 const bumpers = [
-  { x: 170, y: 240, r: 24, label: "バグ", color: "#4cd44c", sprite: "bug",   flash: 0 },
-  { x: 330, y: 240, r: 24, label: "仕様", color: "#ffb347", sprite: "spec",  flash: 0 },
-  { x: 250, y: 330, r: 24, label: "会議", color: "#7fd1ff", sprite: "slime", flash: 0 },
-  { x: 125, y: 325, r: 24, label: "障害", color: "#ff4d4d", sprite: "bomb",  flash: 0 },
-  { x: 395, y: 325, r: 24, label: "炎上", color: "#ff7a2a", sprite: "flame", flash: 0 },
+  { x: 170, y: 240, r: 24, label: "バグ", color: "#4cd44c", sprite: "bug",      flash: 0 },
+  { x: 330, y: 240, r: 24, label: "仕様", color: "#ffb347", sprite: "spec",     flash: 0 },
+  { x: 250, y: 330, r: 24, label: "会議", color: "#7fd1ff", sprite: "slime",    flash: 0 },
+  { x: 125, y: 325, r: 24, label: "障害", color: "#ff4d4d", sprite: "bomb",     flash: 0 },
+  { x: 395, y: 325, r: 24, label: "炎上", color: "#ff7a2a", sprite: "flame",    flash: 0 },
+  { x: 250, y: 160, r: 24, label: "納期", color: "#e04848", sprite: "clock",    flash: 0 },
+  { x: 160, y: 560, r: 22, label: "徹夜", color: "#a5824e", sprite: "coffee",   flash: 0 },
+  { x: 360, y: 560, r: 22, label: "休出", color: "#ff6b6b", sprite: "calendar", flash: 0 },
 ];
 
 // ---------- FF6風 16×16 ドット絵スプライト ----------
@@ -267,6 +256,69 @@ const SPRITE_DATA = {
       "..obbbbbbbsso...",
       "...obbbbbsso....",
       "....oooooooo....",
+      "................",
+    ],
+  },
+  clock: { // 納期: 赤い目覚まし時計
+    pal: { o: "#241014", r: "#e04848", s: "#8f2430", w: "#f6f2e8", k: "#141414" },
+    rows: [
+      "...oo......oo...",
+      "..orro....orro..",
+      "....orrrrrro....",
+      "...orrwwwwrro...",
+      "..orwwwwwwwwro..",
+      "..orwwwkwwwwro..",
+      ".orwwwwkwwwwwro.",
+      ".orwwwwkkkwwwro.",
+      ".orwwwwwwkwwwro.",
+      ".orwwwwwwwwwwro.",
+      "..orwwwwwwwwro..",
+      "..orrwwwwwwrro..",
+      "...orrrrrrrro...",
+      "...oo.oooo.oo...",
+      "..oo........oo..",
+      "................",
+    ],
+  },
+  coffee: { // 徹夜: 湯気の立つコーヒー
+    pal: { o: "#1c140c", w: "#e8e0d0", d: "#b8a888", b: "#6b3a1e", s: "#8a8f98" },
+    rows: [
+      ".....s....s.....",
+      "....s....s......",
+      ".....s....s.....",
+      "....s....s......",
+      "...oooooooooo...",
+      "..owbbbbbbbbwo..",
+      "..owwwwwwwwwwo..",
+      "..owwwwwwwwwwo..",
+      "..owwwwwwwwwwo..",
+      "...owwwwwwwwo...",
+      "...owwwwwwwwo...",
+      "....owwwwwwo....",
+      ".....oooooo.....",
+      "....oddddddo....",
+      "...oooooooooo...",
+      "................",
+    ],
+  },
+  calendar: { // 休出: 赤バツの付いたカレンダー
+    pal: { o: "#20180c", w: "#f2ead8", r: "#d43c3c", k: "#16120c" },
+    rows: [
+      "................",
+      "....o......o....",
+      "..oooooooooooo..",
+      "..orrrrrrrrrro..",
+      "..orrrrrrrrrro..",
+      "..owwwwwwwwwwo..",
+      "..owkwkwkwkwwo..",
+      "..owwwwwwwwwwo..",
+      "..owrwwwwwrwwo..",
+      "..owwrwwwrwwwo..",
+      "..owwwrwrwwwwo..",
+      "..owwwwrwwwwwo..",
+      "..owwwrwrwwwwo..",
+      "..owwrwwwrwwwo..",
+      "..oooooooooooo..",
       "................",
     ],
   },
@@ -416,14 +468,14 @@ function launchBall() {
   state.charging = false;
   state.charge = 0;
   beep(180, 0.25, "sawtooth", 0.07, 700);
-  addMsg("出社…", 490, 640, "#8a8f98", 14);
+  addMsg("出社…", 490, 640, "#fffdf6", 14);
 }
 
 function drainBall() {
   beep(300, 0.4, "sawtooth", 0.07, -260);
   // ボールセーブ(発射から4秒以内は上司の温情で復帰)
   if (!state.saveUsed && state.time - state.launchTime < 4) {
-    addMsg("上司の温情 (ボールセーブ)", 260, 400, "#7fd1ff", 20);
+    addMsg("上司の温情 (ボールセーブ)", 260, 400, "#57b9ff", 20);
     newBallOnPlunger();
     state.saveUsed = true;
     return;
@@ -435,7 +487,7 @@ function drainBall() {
     state.ball = null;
     beep(220, 0.7, "sawtooth", 0.08, -180);
   } else {
-    addMsg("過労ダウン…", 260, 400, "#ff4d4d", 22);
+    addMsg("過労ダウン…", 260, 400, "#e8542e", 22);
     newBallOnPlunger();
   }
 }
@@ -463,20 +515,6 @@ function collideSeg(b, s) {
     b.v.y -= (1 + s.e) * vn * ny;
     // 摩擦(接線方向をわずかに減衰)
     b.v.x *= 0.995; b.v.y *= 0.995;
-  }
-  if (s.sling && s.sling.cool <= 0) {
-    const sl = s.sling;
-    // 方向を毎回少し散らして安定ループ(自動加点)を防ぐ
-    const jitter = (Math.random() - 0.5) * 0.4;
-    const ca = Math.cos(jitter), sa = Math.sin(jitter);
-    const kx = sl.kick.x * ca - sl.kick.y * sa;
-    const ky = sl.kick.x * sa + sl.kick.y * ca;
-    const sp = 450 + Math.random() * 120;
-    b.v.x = kx * sp;
-    b.v.y = ky * sp;
-    sl.flash = 0.15; sl.cool = 0.6;
-    addScore(50);
-    beep(520 + Math.random() * 120, 0.05, "square", 0.05);
   }
   return true;
 }
@@ -558,6 +596,7 @@ function stepPhysics(dt) {
       b.v.x += (nx / d) * 380;
       b.v.y += (ny / d) * 380;
       bp.flash = 0.18;
+      burst(bp.x, bp.y, [bp.color, "#fffdf6"], 6, 240);
       addScore(150);
       state.shake = 0.12;
       beep(280 + Math.random() * 200, 0.06, "square", 0.06);
@@ -571,13 +610,15 @@ function stepPhysics(dt) {
     if (t.alive && collideCircle(b, t, 0.7)) {
       t.alive = false;
       t.flash = 0.4;
+      burst(t.x, t.y, ["#63c74d", "#fffdf6"], 10, 260);
       addScore(1000);
       beep(660, 0.09, "triangle", 0.06, 220);
-      addMsg(t.label + " 撃破", t.x + 40, t.y, "#9dff8a", 15);
+      addMsg(t.label + " 撃破", t.x + 40, t.y, "#3a7d2c", 15);
       if (targets.every(x => !x.alive)) {
         addScore(10000);
         state.mult = Math.min(9, state.mult + 1);
-        addMsg("納期厳守ボーナス! 倍率×" + state.mult, 260, 350, "#ffb347", 24);
+        burst(260, 350, ["#e8912e", "#e8542e", "#63c74d", "#57b9ff"], 28, 380);
+        addMsg("納期厳守ボーナス! 倍率×" + state.mult, 260, 350, "#e8912e", 24);
         beep(880, 0.25, "triangle", 0.08, 440);
         setTimeout(() => targets.forEach(x => { x.alive = true; }), 1200);
       }
@@ -595,7 +636,8 @@ function stepPhysics(dt) {
         beep(740, 0.06, "sine", 0.05);
         if (rollovers.every(x => x.lit)) {
           addScore(5000);
-          addMsg("サービス残業ボーナス!", 260, 200, "#7fd1ff", 22);
+          burst(260, 200, ["#57b9ff", "#fffdf6", "#e8912e"], 20, 340);
+          addMsg("サービス残業ボーナス!", 260, 200, "#2e86c8", 22);
           beep(990, 0.2, "triangle", 0.07, 300);
           rollovers.forEach(x => { x.lit = false; });
         }
@@ -626,7 +668,7 @@ function stepPhysics(dt) {
       const dl = len(dx, dy) || 1;
       b.v.x = (dx / dl) * 560;
       b.v.y = (dy / dl) * 560;
-      addMsg("進捗どうですか??", b.p.x, b.p.y - 30, "#ff4d4d", 18);
+      addMsg("進捗どうですか??", b.p.x, b.p.y - 30, "#e8542e", 18);
       beep(880, 0.12, "square", 0.06, -300);
       state.anchor = null;
       state.anchorTimer = 0;
@@ -654,7 +696,7 @@ function update(now) {
     const newDay = Math.floor(state.overtime / 45) + 1;
     if (newDay !== state.day) {
       state.day = newDay;
-      addMsg("DAY " + state.day + " — 重力(納期圧)上昇", 260, 300, "#7fd1ff", 20);
+      addMsg("DAY " + state.day + " — 重力(納期圧)上昇", 260, 300, "#57b9ff", 20);
       beep(330, 0.2, "sawtooth", 0.06, -110);
     }
     if (state.charging) state.charge = Math.min(1, state.charge + dt / 0.9);
@@ -665,11 +707,20 @@ function update(now) {
     }
   }
 
-  for (const s of slings) { s.flash = Math.max(0, s.flash - dt); s.cool = Math.max(0, s.cool - dt); }
   for (const bp of bumpers) bp.flash = Math.max(0, bp.flash - dt);
   for (const t of targets) t.flash = Math.max(0, t.flash - dt);
   for (const m of state.messages) m.life -= dt;
   state.messages = state.messages.filter(m => m.life > 0);
+  for (const p of particles) {
+    p.life -= dt;
+    p.vy += 900 * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.rot += p.vr * dt;
+  }
+  for (let i = particles.length - 1; i >= 0; i--) {
+    if (particles[i].life <= 0) particles.splice(i, 1);
+  }
   state.shake = Math.max(0, state.shake - dt);
 
   draw();
@@ -693,142 +744,200 @@ function updateHud() {
 }
 
 // ---------- 描画 ----------
+// ---------- 描画ヘルパー(Ballionaire風) ----------
+const FONT = '"M PLUS Rounded 1c","Hiragino Maru Gothic ProN","Yu Gothic",sans-serif';
+function rrect(x, y, w, h, r) {
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+  else ctx.rect(x, y, w, h);
+}
+// 太い縁取り付きのポップな文字
+function otext(text, x, y, size, fill, outline = "#4a2c14", lw = 0) {
+  ctx.font = "bold " + size + "px " + FONT;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = lw || Math.max(3, size / 4.5);
+  ctx.strokeStyle = outline;
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = fill;
+  ctx.fillText(text, x, y);
+}
+
+// 紙吹雪パーティクル
+const particles = [];
+function burst(x, y, colors, n, speed) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = speed * (0.4 + Math.random() * 0.8);
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp - speed * 0.5,
+      rot: Math.random() * Math.PI,
+      vr: (Math.random() - 0.5) * 12,
+      life: 0.6 + Math.random() * 0.4,
+      color: colors[(Math.random() * colors.length) | 0],
+      size: 4 + Math.random() * 4,
+    });
+  }
+  if (particles.length > 220) particles.splice(0, particles.length - 220);
+}
+
 function draw() {
   ctx.save();
   if (state.shake > 0) {
     ctx.translate((Math.random() - 0.5) * 6 * state.shake * 8, (Math.random() - 0.5) * 6 * state.shake * 8);
   }
-  // 背景 — DAYが進むほど不穏に赤く
+  // 盤面 — 明るいクリーム色のボード。DAYが進むほど夕焼け色に焦げていく
   const heat = Math.min(1, (state.day - 1) / 8);
   const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, `rgb(${18 + heat * 40}, ${14 - heat * 6}, ${26 - heat * 8})`);
-  g.addColorStop(1, `rgb(${10 + heat * 25}, 8, ${14 - heat * 4})`);
+  g.addColorStop(0, `rgb(${247 + heat * 8}, ${236 - heat * 40}, ${210 - heat * 70})`);
+  g.addColorStop(1, `rgb(${240 + heat * 10}, ${220 - heat * 50}, ${174 - heat * 60})`);
   ctx.fillStyle = g;
   ctx.fillRect(-10, -10, W + 20, H + 20);
 
-  // 壁
-  ctx.strokeStyle = "#3d4454";
-  ctx.lineWidth = 4;
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  for (const s of segments) {
-    if (s.sling) continue;
-    ctx.moveTo(s.a.x, s.a.y);
-    ctx.lineTo(s.b.x, s.b.y);
+  // ペグ穴風のドット模様
+  ctx.fillStyle = "rgba(160, 122, 66, 0.18)";
+  for (let gy = 60; gy < 760; gy += 44) {
+    const off = ((gy / 44) | 0) % 2 === 0 ? 0 : 22;
+    for (let gx = 30 + off; gx < 465; gx += 44) {
+      ctx.beginPath();
+      ctx.arc(gx, gy, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
-  ctx.stroke();
 
-  // スリングショット
-  for (const s of slings) {
-    ctx.fillStyle = s.flash > 0 ? "#ffd97a" : "#2a3242";
-    ctx.strokeStyle = s.flash > 0 ? "#ffb347" : "#4a5468";
-    ctx.lineWidth = 3;
+  // 発射レーンをうっすら濃く
+  ctx.fillStyle = "rgba(160, 122, 66, 0.14)";
+  ctx.fillRect(LANE_X, 134, 510 - LANE_X, PLUNGER_Y - 134);
+
+  // 壁 — チャンキーな2重ストローク
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const pass of [
+    { color: "#5a3a1e", width: 10 },
+    { color: "#8a5a32", width: 4.5 },
+  ]) {
+    ctx.strokeStyle = pass.color;
+    ctx.lineWidth = pass.width;
     ctx.beginPath();
-    ctx.moveTo(s.pts[0].x, s.pts[0].y);
-    for (let i = 1; i < s.pts.length; i++) ctx.lineTo(s.pts[i].x, s.pts[i].y);
-    ctx.closePath();
-    ctx.fill();
+    for (const s of segments) {
+      ctx.moveTo(s.a.x, s.a.y);
+      ctx.lineTo(s.b.x, s.b.y);
+    }
     ctx.stroke();
   }
 
-  // ロールオーバー
+  // ロールオーバー — トークン型チップ
   for (const r of rollovers) {
     ctx.beginPath();
-    ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
-    ctx.fillStyle = r.lit ? "rgba(127,209,255,0.35)" : "rgba(127,209,255,0.06)";
+    ctx.arc(r.x, r.y + 3, r.r, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0,0,0,0.15)";
     ctx.fill();
-    ctx.strokeStyle = r.lit ? "#7fd1ff" : "#38506a";
-    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+    ctx.fillStyle = r.lit ? "#57b9ff" : "#fffdf6";
+    ctx.fill();
+    ctx.strokeStyle = "#2e86c8";
+    ctx.lineWidth = 3.5;
     ctx.stroke();
-    ctx.fillStyle = r.lit ? "#dff2ff" : "#5a7a9a";
-    ctx.font = "bold 13px sans-serif";
+    ctx.font = "bold 13px " + FONT;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
+    ctx.fillStyle = r.lit ? "#ffffff" : "#8fb6d4";
     ctx.fillText(r.label, r.x, r.y + 1);
   }
 
-  // バンパー(FF6風ドット絵)
+  // バンパー — 白いトークンに太い色リング + ドット絵(Ballionaireのトリガー風)
   ctx.imageSmoothingEnabled = false;
   for (const bp of bumpers) {
     const f = bp.flash > 0;
-    // 台座
+    // 落ち影
     ctx.beginPath();
-    ctx.arc(bp.x, bp.y, bp.r + (f ? 4 : 0), 0, Math.PI * 2);
-    ctx.fillStyle = "#141824";
+    ctx.arc(bp.x, bp.y + 5, bp.r + 1, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0,0,0,0.18)";
+    ctx.fill();
+    // トークン本体
+    ctx.beginPath();
+    ctx.arc(bp.x, bp.y, bp.r + (f ? 3 : 0), 0, Math.PI * 2);
+    ctx.fillStyle = "#fffdf6";
     ctx.fill();
     ctx.strokeStyle = bp.color;
-    ctx.lineWidth = f ? 4 : 2;
-    ctx.globalAlpha = f ? 1 : 0.5;
+    ctx.lineWidth = f ? 7 : 5;
     ctx.stroke();
-    ctx.globalAlpha = 1;
     if (f) {
       ctx.beginPath();
-      ctx.arc(bp.x, bp.y, bp.r + 9, 0, Math.PI * 2);
+      ctx.arc(bp.x, bp.y, bp.r + 12, 0, Math.PI * 2);
       ctx.strokeStyle = bp.color;
-      ctx.globalAlpha = bp.flash * 4;
-      ctx.lineWidth = 2;
+      ctx.globalAlpha = Math.min(1, bp.flash * 4);
+      ctx.lineWidth = 3;
       ctx.stroke();
       ctx.globalAlpha = 1;
     }
     // スプライト(被弾時は少し拡大)
-    const size = f ? 54 : 46;
+    const size = f ? 50 : 42;
     ctx.drawImage(SPRITES[bp.sprite], bp.x - size / 2, bp.y - size / 2 - 1, size, size);
-    // ラベル
+    // ラベルピル
+    const pw2 = 40, ph = 16;
+    rrect(bp.x - pw2 / 2, bp.y + bp.r + 4, pw2, ph, 8);
     ctx.fillStyle = bp.color;
-    ctx.font = "bold 11px sans-serif";
+    ctx.fill();
+    ctx.font = "bold 10px " + FONT;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(bp.label, bp.x, bp.y + bp.r + 11);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(bp.label, bp.x, bp.y + bp.r + 4 + ph / 2 + 0.5);
   }
 
-  // ターゲット
+  // ターゲット — 緑のぷっくりチップ
   for (const t of targets) {
     if (t.alive) {
       ctx.beginPath();
-      ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
-      ctx.fillStyle = "#252d1c";
+      ctx.arc(t.x, t.y + 3, t.r, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(0,0,0,0.15)";
       ctx.fill();
-      ctx.strokeStyle = "#9dff8a";
-      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
+      ctx.fillStyle = "#63c74d";
+      ctx.fill();
+      ctx.strokeStyle = "#3a7d2c";
+      ctx.lineWidth = 3.5;
       ctx.stroke();
-      ctx.fillStyle = "#9dff8a";
-      ctx.font = "bold 14px sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(t.label, t.x, t.y + 1);
+      otext(t.label, t.x, t.y + 1, 14, "#ffffff", "#3a7d2c", 3);
     } else if (t.flash > 0) {
       ctx.beginPath();
       ctx.arc(t.x, t.y, t.r + (0.4 - t.flash) * 30, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(157,255,138,${t.flash * 2})`;
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = `rgba(90,180,70,${t.flash * 2})`;
+      ctx.lineWidth = 3;
       ctx.stroke();
     }
   }
 
-  // フリッパー
+  // フリッパー — チャンキーな赤 + ハイライト
+  ctx.lineCap = "round";
   for (const f of [flipperL, flipperR]) {
     const tip = flipperTip(f);
-    ctx.strokeStyle = "#e8e6e3";
-    ctx.lineWidth = f.r * 2;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(f.pivot.x, f.pivot.y);
-    ctx.lineTo(tip.x, tip.y);
-    ctx.stroke();
-    ctx.strokeStyle = "#ff4d4d";
-    ctx.lineWidth = f.r * 2 - 8;
-    ctx.beginPath();
-    ctx.moveTo(f.pivot.x, f.pivot.y);
-    ctx.lineTo(tip.x, tip.y);
-    ctx.stroke();
+    for (const pass of [
+      { color: "#7a2a12", width: f.r * 2 + 5 },
+      { color: "#ff5a3c", width: f.r * 2 - 3 },
+      { color: "#ffb59a", width: 4, dy: -4 },
+    ]) {
+      ctx.strokeStyle = pass.color;
+      ctx.lineWidth = pass.width;
+      ctx.beginPath();
+      ctx.moveTo(f.pivot.x, f.pivot.y + (pass.dy || 0));
+      ctx.lineTo(tip.x, tip.y + (pass.dy || 0));
+      ctx.stroke();
+    }
   }
 
   // プランジャー(バネ)
   {
     const compress = state.ball && state.ball.onPlunger ? state.charge : 0;
     const topY = PLUNGER_Y - 4 - compress * 16;
-    ctx.strokeStyle = "#8a8f98";
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#8a5a32";
+    ctx.lineWidth = 3.5;
     ctx.beginPath();
     const coils = 5;
     for (let i = 0; i <= coils * 2; i++) {
@@ -839,78 +948,119 @@ function draw() {
     }
     ctx.stroke();
     if (compress > 0) {
-      ctx.fillStyle = "#ffb347";
-      ctx.fillRect(LANE_X + 6, PLUNGER_Y - 10 - 110 * compress, 6, 110 * compress);
+      rrect(LANE_X + 5, PLUNGER_Y - 12 - 110 * compress, 8, 110 * compress + 2, 4);
+      ctx.fillStyle = "#e8542e";
+      ctx.fill();
+      ctx.strokeStyle = "#7a2a12";
+      ctx.lineWidth = 2;
+      ctx.stroke();
     }
   }
 
-  // ボール
+  // 紙吹雪
+  for (const p of particles) {
+    ctx.save();
+    ctx.globalAlpha = clamp(p.life * 1.6, 0, 1);
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.rot);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.65);
+    ctx.restore();
+  }
+
+  // ボール — つやつやグロス
   if (state.ball) {
     const b = state.ball;
+    ctx.beginPath();
+    ctx.arc(b.p.x, b.p.y + 3, BALL_R, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(0,0,0,0.18)";
+    ctx.fill();
     const bg = ctx.createRadialGradient(b.p.x - 3, b.p.y - 3, 1, b.p.x, b.p.y, BALL_R);
     bg.addColorStop(0, "#ffffff");
-    bg.addColorStop(1, "#9aa2b0");
+    bg.addColorStop(0.6, "#e8ecf2");
+    bg.addColorStop(1, "#aab4c2");
     ctx.beginPath();
     ctx.arc(b.p.x, b.p.y, BALL_R, 0, Math.PI * 2);
     ctx.fillStyle = bg;
     ctx.fill();
+    ctx.strokeStyle = "#4a4a52";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(b.p.x - 3, b.p.y - 3.5, 2.4, 0, Math.PI * 2);
+    ctx.fillStyle = "#ffffff";
+    ctx.fill();
   }
 
-  // フローティングメッセージ
+  // フローティングメッセージ — 縁取り付きでポンと弾む
   for (const m of state.messages) {
     const a = clamp(m.life / 1.4, 0, 1);
+    const pop = m.life > 1.15 ? 1 + (m.life - 1.15) * 1.6 : 1;
     ctx.globalAlpha = a;
-    ctx.fillStyle = m.color;
-    ctx.font = "bold " + m.size + "px sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(m.text, m.x, m.y - (1.4 - m.life) * 30);
+    otext(m.text, m.x, m.y - (1.4 - m.life) * 30, m.size * pop, m.color, "#4a2c14", Math.max(3, (m.size * pop) / 5));
     ctx.globalAlpha = 1;
   }
 
-  // オーバーレイ
+  // オーバーレイ — クリーム色の角丸カード
   if (state.mode === "title") {
-    overlay();
-    ctx.fillStyle = "#ff4d4d";
-    ctx.font = "bold 42px sans-serif";
+    overlayCard(200, 380);
+    otext("デスマーチ", W / 2, 262, 44, "#e8542e", "#7a2a12", 9);
+    otext("ピンボール", W / 2, 312, 44, "#4a2c14", "#f7ead0", 9);
+    ctx.font = "bold 15px " + FONT;
     ctx.textAlign = "center";
-    ctx.fillText("デスマーチ", W / 2, 270);
-    ctx.fillStyle = "#e8e6e3";
-    ctx.fillText("ピンボール", W / 2, 320);
-    ctx.font = "15px sans-serif";
-    ctx.fillStyle = "#8a8f98";
-    ctx.fillText("バグ・仕様変更・会議を弾き返し、タスクを消化せよ。", W / 2, 380);
-    ctx.fillText("「納期厳守」を全て撃破すると倍率アップ。", W / 2, 404);
-    ctx.fillText("DAYが進むほど納期圧(重力)が増していく…", W / 2, 428);
-    ctx.fillStyle = "#ffb347";
-    ctx.font = "bold 20px sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#6b5334";
+    ctx.fillText("バグ・仕様変更・会議を弾き返し、タスクを消化せよ。", W / 2, 372);
+    ctx.fillText("「納期厳守」を全て撃破すると倍率アップ。", W / 2, 398);
+    ctx.fillText("DAYが進むほど納期圧(重力)が増していく…", W / 2, 424);
     const blink = Math.sin(state.time * 5) > -0.3;
-    if (blink) ctx.fillText("スペースキー / タップ でプロジェクト開始", W / 2, 500);
-  } else if (state.mode === "gameover") {
-    overlay();
-    ctx.fillStyle = "#ff4d4d";
-    ctx.font = "bold 40px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText("プロジェクト崩壊", W / 2, 290);
-    ctx.fillStyle = "#e8e6e3";
-    ctx.font = "20px sans-serif";
-    ctx.fillText("消化タスク: " + state.score.toLocaleString(), W / 2, 350);
-    ctx.fillText("累計残業: " + Math.floor(state.overtime) + "h (DAY " + state.day + ")", W / 2, 382);
-    if (state.score >= state.high && state.score > 0) {
-      ctx.fillStyle = "#ffb347";
-      ctx.fillText("★ 社内最速記録更新 ★", W / 2, 420);
+    if (blink) {
+      rrect(W / 2 - 165, 478, 330, 44, 22);
+      ctx.fillStyle = "#e8542e";
+      ctx.fill();
+      ctx.strokeStyle = "#7a2a12";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      otext("スペース / タップ でプロジェクト開始", W / 2, 500, 17, "#ffffff", "#7a2a12", 4);
     }
-    ctx.fillStyle = "#ffb347";
-    ctx.font = "bold 18px sans-serif";
+  } else if (state.mode === "gameover") {
+    overlayCard(220, 340);
+    otext("プロジェクト崩壊", W / 2, 292, 38, "#e8542e", "#7a2a12", 8);
+    ctx.font = "bold 20px " + FONT;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#4a2c14";
+    ctx.fillText("消化タスク: " + state.score.toLocaleString(), W / 2, 352);
+    ctx.fillText("累計残業: " + Math.floor(state.overtime) + "h (DAY " + state.day + ")", W / 2, 384);
+    if (state.score >= state.high && state.score > 0) {
+      otext("★ 社内最速記録更新 ★", W / 2, 424, 20, "#e8912e", "#7a5210", 5);
+    }
     const blink = Math.sin(state.time * 5) > -0.3;
-    if (blink) ctx.fillText("R / タップ で再挑戦(次の現場へ)", W / 2, 480);
+    if (blink) {
+      rrect(W / 2 - 150, 468, 300, 42, 21);
+      ctx.fillStyle = "#e8912e";
+      ctx.fill();
+      ctx.strokeStyle = "#7a5210";
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      otext("R / タップ で再挑戦(次の現場へ)", W / 2, 489, 16, "#ffffff", "#7a5210", 4);
+    }
   }
   ctx.restore();
 }
 
-function overlay() {
-  ctx.fillStyle = "rgba(6, 8, 12, 0.82)";
+function overlayCard(top, height) {
+  ctx.fillStyle = "rgba(40, 24, 10, 0.45)";
   ctx.fillRect(0, 0, W, H);
+  rrect(52, top + 8, W - 104, height, 24);
+  ctx.fillStyle = "rgba(0,0,0,0.25)";
+  ctx.fill();
+  rrect(52, top, W - 104, height, 24);
+  ctx.fillStyle = "#f7ead0";
+  ctx.fill();
+  ctx.strokeStyle = "#6b4226";
+  ctx.lineWidth = 5;
+  ctx.stroke();
 }
 
 // ---------- 入力 ----------
@@ -963,9 +1113,9 @@ canvas.addEventListener("pointerdown", (e) => {
   if (state.mode === "title" || state.mode === "gameover") { startGame(); return; }
   const rect = canvas.getBoundingClientRect();
   const x = ((e.clientX - rect.left) / rect.width) * W;
-  const y = ((e.clientY - rect.top) / rect.height) * H;
   let role;
-  if (state.ball && state.ball.onPlunger && x > W * 0.7 && y > H * 0.6) {
+  if (state.ball && state.ball.onPlunger) {
+    // 発射待ちの間は画面のどこを触ってもチャージ→離して発射
     role = "charge"; chargeStart();
   } else if (x < W / 2) {
     role = "L"; pressLeft(true);
